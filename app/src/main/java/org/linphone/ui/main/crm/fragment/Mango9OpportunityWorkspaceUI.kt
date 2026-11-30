@@ -71,7 +71,7 @@ internal class Mango9OpportunityWorkspaceUI(
     }
 
     private fun text(value: String, size: Float = Mango9CrmText.value, color: Int = ink, bold: Boolean = false) = TextView(context).apply {
-        text = value; textSize = size; setTextColor(color); hyphenationFrequency = 0
+        text = value; textSize = size; setTextColor(color); hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 

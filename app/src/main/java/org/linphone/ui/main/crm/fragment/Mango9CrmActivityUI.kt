@@ -42,7 +42,7 @@ internal class Mango9CrmActivityUI(
  }
 
  private fun text(v: String, small: Boolean = false) = TextView(context).apply{
-     text = v; textSize = if (small)Mango9CrmText.label else Mango9CrmText.value; setTextColor(Color.rgb(38, 58, 82)); setPadding(0, dp(4), 0, dp(4)); hyphenationFrequency = 0
+     text = v; textSize = if (small)Mango9CrmText.label else Mango9CrmText.value; setTextColor(Color.rgb(38, 58, 82)); setPadding(0, dp(4), 0, dp(4)); hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
  }
 
  private fun button(title: String, action: (View) -> Unit) = Button(context, null, android.R.attr.borderlessButtonStyle).apply{

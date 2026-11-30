@@ -14,6 +14,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.core.app.Person
 import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.RemoteMessage
 import java.util.concurrent.atomic.AtomicInteger
@@ -144,6 +145,7 @@ object Mango9MessagePushCoordinator {
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     private fun showNotification(context: Context, push: Mango9MessagePush) {
         val sms = push.target as? Mango9MessagePushTarget.Sms
         if (sms != null && Mango9ChatModerationStore(context).isSmsMuted(sms.phone, push.sipIdentity)) {
@@ -151,54 +153,68 @@ object Mango9MessagePushCoordinator {
             return
         }
         ensureChannel(context)
-        val notificationId = nextNotificationId.getAndIncrement()
+        val notificationId = if (Mango9MessageReplyAction.conversation(push) != null) 3900 else nextNotificationId.incrementAndGet()
         val notification = buildNotification(context, push, notificationId)
         publishNotification(context, push, notificationId, notification)
     }
 
-    @SuppressLint("MissingPermission")
-    internal fun updateSmsReplyNotification(
+    @Synchronized internal fun updateSmsReplyNotification(
         context: Context,
         push: Mango9MessagePush,
         notificationId: Int,
         state: Mango9SmsReplyState,
+        instance: String,
     ) {
-        if (push.target !is Mango9MessagePushTarget.Sms || Mango9SessionStore(context).resolveNotificationLogin(push) == null) return
-        ensureChannel(context)
+        val current = currentActionNotification(context, push, notificationId, instance) ?: return
         val body = context.getString(
             when (state) {
-                Mango9SmsReplyState.Sending -> R.string.mango9_push_sms_reply_sending
-                Mango9SmsReplyState.Sent -> R.string.mango9_push_sms_reply_sent
-                Mango9SmsReplyState.Failed -> R.string.mango9_push_sms_reply_failed
-                Mango9SmsReplyState.CheckDelivery -> R.string.mango9_push_sms_reply_check
-            },
+            Mango9SmsReplyState.Sending -> R.string.mango9_push_sms_reply_sending
+            Mango9SmsReplyState.Sent -> R.string.mango9_push_sms_reply_sent
+            Mango9SmsReplyState.Failed -> R.string.mango9_push_sms_reply_failed
+            Mango9SmsReplyState.CheckDelivery -> R.string.mango9_push_sms_reply_check
+        }
         )
-        val notification = buildNotification(
-            context,
-            push,
-            notificationId,
-            bodyOverride = body,
-            includeSmsReply = state == Mango9SmsReplyState.Failed,
-        )
+        val builder = NotificationCompat.Builder(context, current)
+            .setSubText(body).setOnlyAlertOnce(true).clearActions()
+        if (state == Mango9SmsReplyState.Failed) {
+            builder.addAction(Mango9MessageReplyAction.create(context, push, notificationId, instance))
+        }
+        builder.addAction(Mango9MessageReplyAction.markRead(context, push, notificationId, instance))
+        val notification = builder.build()
         publishNotification(context, push, notificationId, notification)
         if (state == Mango9SmsReplyState.Sent) {
             scope.launch {
-                delay(REPLY_CONFIRMATION_MS)
-                runCatching {
-                    Mango9SessionStore(context).withNotificationLogin(push) {
-                        Mango9MessageNotifications.cancelIfUnchanged(context, requireNotNull(push.notificationLogin), notificationId, notification)
-                    }
-                }
-            }
+            delay(REPLY_CONFIRMATION_MS)
+            cancelActionNotification(context, push, notificationId, instance)
+        }
         }
     }
 
-    private fun buildNotification(
+    @Synchronized internal fun currentActionNotification(
+        context: Context, push: Mango9MessagePush, id: Int, instance: String,
+    ): Notification? {
+        if (Mango9SessionStore(context).resolveNotificationLogin(push) == null) return null
+        val login = push.notificationLogin ?: return null
+        val conversation = Mango9MessageReplyAction.conversation(push) ?: return null
+        return Mango9MessageNotifications.current(context, login, id, conversation)?.takeIf {
+            it.extras.getString(Mango9MessageNotifications.INSTANCE_KEY) == instance &&
+                Mango9MessageNotifications.isCurrent(login, id, it)
+        }
+    }
+
+    @Synchronized internal fun cancelActionNotification(
+        context: Context, push: Mango9MessagePush, id: Int, instance: String,
+    ) {
+        val notification = currentActionNotification(context, push, id, instance) ?: return
+        Mango9SessionStore(context).withNotificationLogin(push) {
+            Mango9MessageNotifications.cancelIfUnchanged(context, requireNotNull(push.notificationLogin), id, notification)
+        }
+    }
+
+    internal fun buildNotification(
         context: Context,
         push: Mango9MessagePush,
         notificationId: Int,
-        bodyOverride: String? = null,
-        includeSmsReply: Boolean = true,
     ): Notification {
         val serialized = push.toJson()
         val requestCode = serialized.hashCode() and Int.MAX_VALUE
@@ -215,7 +231,7 @@ object Mango9MessagePushCoordinator {
         )
         val (title, body) = when (val target = push.target) {
             is Mango9MessagePushTarget.Chat -> (push.previewTitle ?: target.name) to (push.previewBody ?: context.getString(R.string.mango9_push_team_chat))
-            is Mango9MessagePushTarget.Sms -> target.name to context.getString(R.string.mango9_push_sms)
+            is Mango9MessagePushTarget.Sms -> target.name to (push.previewBody ?: context.getString(R.string.mango9_push_sms))
             is Mango9MessagePushTarget.Opportunity -> (push.previewTitle ?: "New Opportunity") to (push.previewBody ?: "Open Opportunities to view it.")
             is Mango9MessagePushTarget.Lead -> (push.previewTitle ?: context.getString(R.string.mango9_crm_title)) to
                 (push.previewBody ?: context.getString(R.string.mango9_push_lead))
@@ -224,26 +240,40 @@ object Mango9MessagePushCoordinator {
             is Mango9MessagePushTarget.Social -> (push.previewTitle ?: "Social message") to (push.previewBody ?: "You have a new direct message.")
             is Mango9MessagePushTarget.LiveChat -> (push.previewTitle ?: "Live Chat") to (push.previewBody ?: "You have a new website message.")
         }
+        val extras = Mango9MessageNotifications.instanceExtras()
+        val instance = requireNotNull(extras.getString(Mango9MessageNotifications.INSTANCE_KEY))
+        val conversation = Mango9MessageReplyAction.conversation(push)
+        conversation?.let { extras.putString(Mango9MessageNotifications.CONVERSATION, it) }
         val notification = NotificationCompat.Builder(
             context,
             context.getString(R.string.notification_channel_chat_id),
         )
-            .addExtras(Mango9MessageNotifications.instanceExtras())
+            .addExtras(extras)
             .setSmallIcon(R.drawable.chat_teardrop_text)
             .setContentTitle(title)
-            .setContentText(bodyOverride ?: body)
+            .setContentText(body)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .setOnlyAlertOnce(bodyOverride != null)
-        val sms = push.target as? Mango9MessagePushTarget.Sms
-        if (
-            includeSmsReply &&
-            sms != null &&
-            Mango9SessionStore(context).isActive(push.sipIdentity)
-        ) {
-            notification.addAction(Mango9MessageReplyAction.create(context, push, notificationId))
+            .setOnlyAlertOnce(false)
+        val canAct = conversation != null && Mango9SessionStore(context).isActive(push.sipIdentity)
+        // CRM notices and unsupported provider actions remain on the phone, not the car display.
+        notification.setLocalOnly(!canAct)
+        if (conversation != null) {
+            val previous = push.notificationLogin?.let {
+                Mango9MessageNotifications.current(context, it, notificationId, conversation)
+            }?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
+            val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.app_name)).build())
+                .setConversationTitle(title)
+                .setGroupConversation(push.target is Mango9MessagePushTarget.Chat)
+            previous?.messages?.takeLast(9)?.forEach { style.addMessage(it) }
+            style.addMessage(body, System.currentTimeMillis(), Person.Builder().setName(title).build())
+            notification.setStyle(style)
+        }
+        if (canAct) {
+            notification.addAction(Mango9MessageReplyAction.create(context, push, notificationId, instance))
+            notification.addAction(Mango9MessageReplyAction.markRead(context, push, notificationId, instance))
         }
         return notification.build()
     }

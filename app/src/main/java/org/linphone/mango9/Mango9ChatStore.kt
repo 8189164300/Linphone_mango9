@@ -636,6 +636,36 @@ class Mango9ChatStore private constructor(context: Context) {
         return sendSms(phone, senderId, text, emptyList(), lease)
     }
 
+    internal suspend fun sendTeamFromNotification(roomId: String, text: String, lease: Mango9SessionLease): Boolean {
+        require(roomId.toIntOrNull()?.let { it > 0 } == true && text.isNotBlank())
+        connect(expectedSession = lease)
+        if (sessions.currentSession(lease) == null || currentConnectionSession() != lease) return false
+        if (moderation.isConversationDeleted(roomId)) return false
+        rpc("sendChatMessage", JSONArray().put(roomId).put(text.trim()).put(JSONArray()).put(UUID.randomUUID().toString().lowercase()))
+        if (sessions.currentSession(lease) == null || currentConnectionSession() != lease) return false
+        // Delivery is confirmed. A directory refresh must not invite a duplicate retry.
+        scope.launch { runCatching { refreshDirectory() } }
+        return true
+    }
+
+    internal suspend fun readFromNotification(channel: String, target: String, lease: Mango9SessionLease): Boolean {
+        require(channel in listOf("sms", "team"))
+        connect(expectedSession = lease)
+
+        fun current() = sessions.currentSession(lease) != null && currentConnectionSession() == lease
+        check(current())
+        // Use a separate selection so a car action cannot replace an open list's selection.
+        val batch = Mango9ChatBulkActions(channel, { operation, body ->
+            rpc(if (operation == "select") "selectConversationsV4" else "changeConversationsV4", JSONArray().put(channel).put(body)) as? JSONObject
+                ?: throw Mango9ChatException(INVALID_RESPONSE)
+        }, ::current)
+        val result = batch.apply(listOf(target), "read")
+        check(current())
+        scope.launch { runCatching { if (channel == "sms") refreshSmsDirectory() else refreshDirectory() } }
+        Mango9InboxUnread.refreshSoon()
+        return result.items.any { it.id == target && !it.unread }
+    }
+
     fun deleteConversationLocally(roomId: String) {
         if (state.value.connectedIdentity != sessions.activeIdentity) {
             updateError("The Mango9 chat server is disconnected.")
@@ -866,15 +896,22 @@ class Mango9ChatStore private constructor(context: Context) {
     }
 
     private val chatBatches = mutableMapOf<String, Pair<Mango9SessionLease, Mango9ChatBulkActions>>()
+
     private suspend fun chatBatch(lease: Mango9SessionLease, channel: String): Mango9ChatBulkActions {
         require(channel in listOf("sms", "team")); connect(expectedSession = lease)
         check(sessions.currentSession(lease) != null && currentConnectionSession() == lease)
-        if (chatBatches[channel]?.first != lease) chatBatches[channel] = lease to Mango9ChatBulkActions(channel, { operation, body ->
+        if (chatBatches[channel]?.first != lease) {
+            chatBatches[channel] = lease to Mango9ChatBulkActions(channel, { operation, body ->
             rpc(if (operation == "select") "selectConversationsV4" else "changeConversationsV4", JSONArray().put(channel).put(body)) as? JSONObject ?: throw Mango9ChatException(INVALID_RESPONSE)
         }, { sessions.currentSession(lease) != null && currentConnectionSession() == lease })
+        }
         return requireNotNull(chatBatches[channel]).second
     }
-    suspend fun selectChats(lease: Mango9SessionLease, channel: String, mode: String): List<String> = chatBatch(lease, channel).select(mode).map { it.id }
+
+    suspend fun selectChats(lease: Mango9SessionLease, channel: String, mode: String): List<String> = chatBatch(lease, channel).select(mode).map {
+        it.id
+    }
+
     suspend fun changeSelectedChats(lease: Mango9SessionLease, channel: String, ids: List<String>, action: String) {
         chatBatch(lease, channel).apply(ids, action)
         if (action == "delete") {

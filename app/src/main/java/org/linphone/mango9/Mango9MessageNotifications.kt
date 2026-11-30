@@ -9,12 +9,24 @@ import java.util.UUID
 
 /** Separate from SDK call notifications, including across Core/process restart. */
 internal object Mango9MessageNotifications {
-    private const val INSTANCE = "mango9.notification_instance"
+    internal const val INSTANCE_KEY = "mango9.notification_instance"
     private val published = LinkedHashMap<Pair<String, Int>, String>()
 
     fun tag(login: String) = "mango9.message.$login"
 
-    fun instanceExtras() = Bundle().apply { putString(INSTANCE, UUID.randomUUID().toString()) }
+    internal const val CONVERSATION = "mango9.notification_conversation"
+
+    fun tag(login: String, notification: Notification): String = notification.extras.getString(CONVERSATION)
+        ?.let { "${tag(login)}.$it" } ?: tag(login)
+
+    @Synchronized fun isCurrent(login: String, id: Int, notification: Notification): Boolean =
+        (published[tag(login, notification) to id] ?: notification.extras.getString(INSTANCE_KEY)) == notification.extras.getString(INSTANCE_KEY)
+
+    fun current(context: Context, login: String, id: Int, conversation: String): Notification? =
+        context.getSystemService(NotificationManager::class.java).activeNotifications
+            .firstOrNull { it.tag == "${tag(login)}.$conversation" && it.id == id }?.notification
+
+    fun instanceExtras() = Bundle().apply { putString(INSTANCE_KEY, UUID.randomUUID().toString()) }
 
     @Synchronized fun publish(context: Context, login: String, id: Int, notification: Notification) {
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -22,32 +34,35 @@ internal object Mango9MessageNotifications {
         ) {
             return
         }
-        val instance = requireNotNull(notification.extras.getString(INSTANCE))
-        context.getSystemService(NotificationManager::class.java).notify(tag(login), id, notification)
-        published[login to id] = instance
-        // Only short-lived confirmation timers use this ledger. Missing entries fail closed.
+        val instance = requireNotNull(notification.extras.getString(INSTANCE_KEY))
+        val notificationTag = tag(login, notification)
+        context.getSystemService(NotificationManager::class.java).notify(notificationTag, id, notification)
+        published[notificationTag to id] = instance
+        // Fence queued updates synchronously; after a restart, callers also verify the active system notification.
         while (published.size > 256) published.remove(published.keys.first())
     }
 
     /** Caller serializes this check/cancel with publication through withNotificationLogin. */
     @Synchronized fun cancelIfUnchanged(context: Context, login: String, id: Int, sent: Notification) {
-        val expected = sent.extras.getString(INSTANCE) ?: return
+        val expected = sent.extras.getString(INSTANCE_KEY) ?: return
         // NotificationManager publication is queued: activeNotifications alone can still return
         // the OLD notice immediately after a new one was enqueued. Check our synchronous ledger.
-        if (published[login to id] != expected) return
+        val notificationTag = tag(login, sent)
+        if (published.containsKey(notificationTag to id) && published[notificationTag to id] != expected) return
         val manager = context.getSystemService(NotificationManager::class.java)
-        val current = manager.activeNotifications.firstOrNull { it.tag == tag(login) && it.id == id }
-        if (current?.notification?.extras?.getString(INSTANCE) == expected) manager.cancel(tag(login), id)
-        published.remove(login to id)
+        val current = manager.activeNotifications.firstOrNull { it.tag == notificationTag && it.id == id }
+        if (current?.notification?.extras?.getString(INSTANCE_KEY) == expected) manager.cancel(notificationTag, id)
+        published.remove(notificationTag to id)
     }
 
     @Synchronized fun cancelLogin(context: Context, login: String) {
-        val queuedIds = published.keys.filter { it.first == login }.map { it.second }
-        published.keys.removeAll { it.first == login }
+        fun owned(value: String?) = value == tag(login) || value?.startsWith("${tag(login)}.") == true
+        val queued = published.keys.filter { owned(it.first) }
+        published.keys.removeAll { owned(it.first) }
         val manager = context.getSystemService(NotificationManager::class.java)
         runCatching {
-            val activeIds = manager.activeNotifications.filter { it.tag == tag(login) }.map { it.id }
-            (queuedIds + activeIds).distinct().forEach { manager.cancel(tag(login), it) }
+            val active = manager.activeNotifications.filter { owned(it.tag) }.map { it.tag to it.id }
+            (queued + active).distinct().forEach { (tag, id) -> manager.cancel(tag, id) }
         }
     }
 }

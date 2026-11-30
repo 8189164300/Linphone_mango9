@@ -186,6 +186,71 @@ class Mango9NotificationSafetyInstrumentedTest {
         }
     }
 
+    @Test fun carMessagesHaveReadAndReplyAndKeepDistinctConversations() = withSession { session ->
+        sessions.activate(session.sipIdentity)
+        val sms = bound(session).copy(previewBody = "First synthetic message")
+        val first = Mango9MessagePushCoordinator.buildNotification(context, sms, 3900)
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(first)!!
+        assertEquals("First synthetic message", style.messages.single().text.toString())
+        assertEquals(
+            listOf(NotificationCompat.Action.SEMANTIC_ACTION_REPLY, NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ),
+            first.actions.map { it.semanticAction }
+        )
+        assertFalse(first.flags and android.app.Notification.FLAG_LOCAL_ONLY != 0)
+        assertFalse(first.actions[0].remoteInputs.isNullOrEmpty())
+        assertFalse(NotificationCompat.getAction(first, 0)!!.showsUserInterface)
+        assertFalse(NotificationCompat.getAction(first, 1)!!.showsUserInterface)
+        val team = sms.copy(target = Mango9MessagePushTarget.Chat(12, "Synthetic team", "12"))
+        val teamNotification = Mango9MessagePushCoordinator.buildNotification(context, team, 3900)
+        assertNotEquals(
+            Mango9MessageNotifications.tag(sms.notificationLogin!!, first),
+            Mango9MessageNotifications.tag(team.notificationLogin!!, teamNotification)
+        )
+        assertNotEquals(first.actions[0].actionIntent, teamNotification.actions[0].actionIntent)
+        assertNotEquals(first.actions[0].actionIntent, first.actions[1].actionIntent)
+        assertNotNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(teamNotification))
+    }
+
+    @Test fun unrelatedNoticesAndInactiveAccountsStayOffTheCarDisplay() = withSession { session ->
+        val sms = bound(session)
+        val lead = Mango9MessagePushCoordinator.buildNotification(context, sms.copy(target = Mango9MessagePushTarget.Lead(1)), 3901)
+        assertTrue(lead.flags and android.app.Notification.FLAG_LOCAL_ONLY != 0)
+        assertTrue(lead.actions.isNullOrEmpty())
+        val inactive = Mango9MessagePushCoordinator.buildNotification(context, sms.copy(sipIdentity = "sip:other@example.invalid"), 3900)
+        assertTrue(inactive.flags and android.app.Notification.FLAG_LOCAL_ONLY != 0)
+        assertTrue(inactive.actions.isNullOrEmpty())
+    }
+
+    @Test fun groupingAndOldReplyResultPreserveNewMessages() = withSession { session ->
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val channel = context.getString(org.linphone.R.string.notification_channel_chat_id)
+        manager.createNotificationChannel(NotificationChannel(channel, "Synthetic messages", NotificationManager.IMPORTANCE_LOW))
+        val firstPush = bound(session).copy(previewBody = "First synthetic message")
+        val login = firstPush.notificationLogin!!
+        val first = Mango9MessagePushCoordinator.buildNotification(context, firstPush, 3900)
+        Mango9MessageNotifications.publish(context, login, 3900, first)
+        val tag = Mango9MessageNotifications.tag(login, first)
+        awaitNotification { manager.activeNotifications.any { it.tag == tag } }
+        val second = Mango9MessagePushCoordinator.buildNotification(context, firstPush.copy(previewBody = "Second synthetic message"), 3900)
+        assertEquals(
+            listOf("First synthetic message", "Second synthetic message"),
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(second)!!.messages.map { it.text.toString() }
+        )
+        Mango9MessageNotifications.publish(context, login, 3900, second)
+        val oldInstance = first.extras.getString(Mango9MessageNotifications.INSTANCE_KEY)!!
+        Mango9MessagePushCoordinator.updateSmsReplyNotification(context, firstPush, 3900, Mango9SmsReplyState.Sent, oldInstance)
+        Mango9MessagePushCoordinator.cancelActionNotification(context, firstPush, 3900, oldInstance)
+        val newInstance = second.extras.getString(Mango9MessageNotifications.INSTANCE_KEY)!!
+        awaitNotification {
+            manager.activeNotifications.any {
+                it.tag == tag && it.notification.extras.getString(Mango9MessageNotifications.INSTANCE_KEY) == newInstance
+            }
+        }
+        assertNotNull(Mango9MessagePushCoordinator.currentActionNotification(context, firstPush, 3900, newInstance))
+        sessions.remove(session.sipIdentity!!)
+        awaitNotification { manager.activeNotifications.none { it.tag == tag } }
+    }
+
     private fun awaitNotification(condition: () -> Boolean) {
         val deadline = android.os.SystemClock.elapsedRealtime() + 3000
         while (!condition() && android.os.SystemClock.elapsedRealtime() < deadline) android.os.SystemClock.sleep(20)

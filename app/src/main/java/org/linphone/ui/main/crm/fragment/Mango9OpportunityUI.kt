@@ -89,7 +89,7 @@ internal class Mango9OpportunityUI(
     }
 
     private fun label(text: String) = TextView(context).apply {
-        this.text = text; textSize = 15f; setTextColor(context.getColor(R.color.mango9_calendar_ink)); setPadding(0, dp(8), 0, dp(8)); hyphenationFrequency = 0
+        this.text = text; textSize = 15f; setTextColor(context.getColor(R.color.mango9_calendar_ink)); setPadding(0, dp(8), 0, dp(8)); hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
     }
 
     private fun button(text: String, action: () -> Unit) = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
@@ -548,7 +548,7 @@ internal class Mango9OpportunityUI(
                 setText(value); hint = title; contentDescription = title; setSingleLine(!multiline); if (multiline)minLines = 3; textSize = Mango9CrmText.value
                 setPadding(dp(12), dp(12), dp(12), dp(12)); background = android.graphics.drawable.GradientDrawable().apply{
                     setColor(android.graphics.Color.WHITE); setStroke(dp(1), android.graphics.Color.rgb(224, 229, 239)); cornerRadius = dp(12).toFloat()
-                }; setTextColor(context.getColor(R.color.mango9_calendar_ink)); hyphenationFrequency = 0
+                }; setTextColor(context.getColor(R.color.mango9_calendar_ink)); hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
             }
             parent.addView(input, LinearLayout.LayoutParams(-1, -2)); inputs.add(input); return input
         }
