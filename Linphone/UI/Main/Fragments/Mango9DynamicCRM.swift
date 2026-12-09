@@ -4017,7 +4017,7 @@ struct Mango9ChatUser: Identifiable, Equatable {
 		let value = (role.isEmpty ? category : role).lowercased()
 		switch value {
 		case "super_agent": return "Super Agent"
-		case "lead_buyer", "buyer_agent": return "Buyer Agent"
+		case "lead_buyer", "buyer_agent", "buyer": return "Sub-account"
 		case "agent": return "Agent"
 		case "client": return "Client"
 		case "admin", "administrator": return "Administrator"
