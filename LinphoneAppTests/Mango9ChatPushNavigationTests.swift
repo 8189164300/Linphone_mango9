@@ -5,6 +5,18 @@ import SwiftUI
 final class Mango9ChatPushNavigationTests: XCTestCase {
 	private let identity = "sip:700@tenant.example.com"
 
+	func testSubaccountRoleLabelsPreserveAccountIdentity() {
+		for rawRole in ["buyer", "lead_buyer", "buyer_agent"] {
+			let user = Mango9ChatUser(id: 42, name: "Example", avatar: "", category: "agent", role: rawRole)
+			XCTAssertEqual(user.roleLabel, "Sub-account")
+			XCTAssertEqual(user.role, rawRole)
+			XCTAssertEqual(user.category, "agent")
+			XCTAssertEqual(user.id, 42)
+			XCTAssertEqual(Mango9ChatUser(id: 43, name: "Example", avatar: "", category: rawRole).roleLabel, "Sub-account")
+		}
+		XCTAssertEqual(Mango9ChatUser(id: 44, name: "Example", avatar: "", category: "client").roleLabel, "Client")
+	}
+
 	func testGroupRenameMatchesServerNameValidation() throws {
 		XCTAssertEqual(try Mango9ChatGroupDetails.validatedName("  Customer service  "), "Customer service")
 		XCTAssertEqual(try Mango9ChatGroupDetails.validatedName(String(repeating: "🎉", count: 120)).unicodeScalars.count, 120)
